@@ -240,11 +240,11 @@ export const makeNdjsonWith = (
         onDecodeError(error)
       }
       const parseFrame = (frame: string, items: Array<unknown>): void => {
+        // skip blank lines, including the `\r` of a CRLF line ending
+        if (/^[ \t\r]*$/.test(frame)) return
         try {
           items.push(parse(frame))
         } catch (cause) {
-          // skip blank lines, including the `\r` of a CRLF line ending
-          if (/^[ \t\r]*$/.test(frame)) return
           reject(new NdjsonDecodeError({ cause }), false)
         }
       }
