@@ -32,6 +32,7 @@ import * as Predicate from "../Predicate.ts"
 import * as Pull from "../Pull.ts"
 import * as Queue from "../Queue.ts"
 import { LogToStderr } from "../References.ts"
+import * as Result from "../Result.ts"
 import * as Runtime from "../Runtime.ts"
 import * as Schedule from "../Schedule.ts"
 import * as Schema from "../Schema.ts"
@@ -1174,6 +1175,13 @@ export const layerHttp = <Rpcs extends Rpc.Any>(options: {
   readonly onDisconnect?: ((clientId: number) => Effect.Effect<void>) | undefined
   readonly onInvalidRequest?: ((invalid: InvalidRequest) => Effect.Effect<void>) | undefined
   readonly streamBufferSize?: number | "unbounded" | undefined
+  /**
+   * Maximum number of messages one HTTP request may carry. A larger request
+   * gets an empty 413 response before any of its messages run. Blank NDJSON
+   * lines and invalid strict JSON-RPC batch entries are not counted.
+   * Ignored by the `"websocket"` protocol. Unlimited by default.
+   */
+  readonly maxBatchSize?: number | undefined
 }): Layer.Layer<
   never,
   never,
@@ -1433,6 +1441,13 @@ export const layerProtocolWebsocket = (options: {
 export const makeProtocolWithHttpEffect: (
   options?: {
     readonly streamBufferSize?: number | "unbounded" | undefined
+    /**
+     * Maximum number of messages one HTTP request may carry. A larger request
+     * gets an empty 413 response before any of its messages run. Blank NDJSON
+     * lines and invalid strict JSON-RPC batch entries are not counted.
+     * Unlimited by default.
+     */
+    readonly maxBatchSize?: number | undefined
   } | undefined
 ) => Effect.Effect<
   {
@@ -1480,13 +1495,19 @@ export const makeProtocolWithHttpEffect: (
     const data = yield* Effect.orDie<string | Uint8Array, any, never>(
       isBinary ? Effect.map(request.arrayBuffer, (buf) => new Uint8Array(buf)) : request.text
     )
+    const parser = serialization.makeUnsafe()
+    const decoded = Result.try(() => parser.decode(data) as ReadonlyArray<FromClientEncoded>)
+    if (
+      Result.isSuccess(decoded) && options.maxBatchSize !== undefined && decoded.success.length > options.maxBatchSize
+    ) {
+      return HttpServerResponse.empty({ status: 413 })
+    }
     const id = clientId++
     const queue = yield* Queue.make<Uint8Array | FromServerEncoded, Cause.Done>({
       capacity: includesFraming && options.streamBufferSize !== "unbounded"
         ? options.streamBufferSize ?? 16
         : undefined
     })
-    const parser = serialization.makeUnsafe()
     const requestIds: Array<RequestId> = []
 
     const offer = (data: Uint8Array | string) =>
@@ -1534,9 +1555,9 @@ export const makeProtocolWithHttpEffect: (
     const dispatch = Effect.gen(function*() {
       // @effect-diagnostics-next-line tryCatchInEffectGen:off
       try {
-        const decoded = parser.decode(data) as ReadonlyArray<FromClientEncoded>
-        for (let i = 0; i < decoded.length; i++) {
-          const message = decoded[i]
+        const messages = Result.getOrThrow(decoded)
+        for (let i = 0; i < messages.length; i++) {
+          const message = messages[i]
           if (message._tag === "Request") {
             requestIds.push(RequestId(message.id))
             ;(message as Types.Mutable<RequestEncoded>).headers = requestHeaders.concat(message.headers)
@@ -1623,6 +1644,13 @@ export const makeProtocolWithHttpEffect: (
 export const makeProtocolHttp: (options: {
   readonly path: HttpRouter.PathInput
   readonly streamBufferSize?: number | "unbounded" | undefined
+  /**
+   * Maximum number of messages one HTTP request may carry. A larger request
+   * gets an empty 413 response before any of its messages run. Blank NDJSON
+   * lines and invalid strict JSON-RPC batch entries are not counted.
+   * Unlimited by default.
+   */
+  readonly maxBatchSize?: number | undefined
 }) => Effect.Effect<
   Protocol["Service"],
   never,
@@ -1645,6 +1673,13 @@ export const makeProtocolHttp: (options: {
 export const layerProtocolHttp = (options: {
   readonly path: HttpRouter.PathInput
   readonly streamBufferSize?: number | "unbounded" | undefined
+  /**
+   * Maximum number of messages one HTTP request may carry. A larger request
+   * gets an empty 413 response before any of its messages run. Blank NDJSON
+   * lines and invalid strict JSON-RPC batch entries are not counted.
+   * Unlimited by default.
+   */
+  readonly maxBatchSize?: number | undefined
 }): Layer.Layer<Protocol, never, RpcSerialization.RpcSerialization | HttpRouter.HttpRouter> => {
   return Layer.effect(Protocol)(makeProtocolHttp(options))
 }
@@ -1668,6 +1703,13 @@ export const toHttpEffect: <Rpcs extends Rpc.Any>(
     readonly onDisconnect?: ((clientId: number) => Effect.Effect<void>) | undefined
     readonly onInvalidRequest?: ((invalid: InvalidRequest) => Effect.Effect<void>) | undefined
     readonly streamBufferSize?: number | "unbounded" | undefined
+    /**
+     * Maximum number of messages one HTTP request may carry. A larger request
+     * gets an empty 413 response before any of its messages run. Blank NDJSON
+     * lines and invalid strict JSON-RPC batch entries are not counted.
+     * Unlimited by default.
+     */
+    readonly maxBatchSize?: number | undefined
   } | undefined
 ) => Effect.Effect<
   Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>,
@@ -1688,6 +1730,13 @@ export const toHttpEffect: <Rpcs extends Rpc.Any>(
     readonly onDisconnect?: ((clientId: number) => Effect.Effect<void>) | undefined
     readonly onInvalidRequest?: ((invalid: InvalidRequest) => Effect.Effect<void>) | undefined
     readonly streamBufferSize?: number | "unbounded" | undefined
+    /**
+     * Maximum number of messages one HTTP request may carry. A larger request
+     * gets an empty 413 response before any of its messages run. Blank NDJSON
+     * lines and invalid strict JSON-RPC batch entries are not counted.
+     * Unlimited by default.
+     */
+    readonly maxBatchSize?: number | undefined
   }
 ) {
   const { httpEffect, protocol } = yield* makeProtocolWithHttpEffect(options)

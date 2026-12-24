@@ -1248,6 +1248,33 @@ describe("RpcServer", () => {
       assert.strictEqual(yield* Effect.promise(() => streamed.text().then(() => undefined, (error) => error)), defect)
     }))
 
+  it.effect("refuses an HTTP request over maxBatchSize before running its messages", () =>
+    Effect.gen(function*() {
+      let handled = 0
+      const Rpcs = RpcGroup.make(Rpc.make("ping"))
+      const Server = RpcServer.layerHttp({ group: Rpcs, path: "/rpc", protocol: "http", maxBatchSize: 2 }).pipe(
+        Layer.provide(Rpcs.toLayer({ ping: () => Effect.sync(() => void handled++) })),
+        Layer.provide(RpcSerialization.layerNdjson)
+      )
+      const { dispose, handler } = HttpRouter.toWebHandler(Server)
+      yield* Effect.addFinalizer(() => Effect.promise(dispose))
+      const post = (size: number) => {
+        const body = Array.from(
+          { length: size },
+          (_, id) => `{"_tag":"Request","id":${id},"tag":"ping","payload":null,"headers":[]}\n`
+        ).join("")
+        return Effect.promise(async () => {
+          const response = await handler(new Request("http://test/rpc", { method: "POST", body }))
+          return { status: response.status, body: await response.text() }
+        })
+      }
+
+      assert.strictEqual((yield* post(2)).status, 200)
+      assert.strictEqual(handled, 2)
+      assert.deepStrictEqual(yield* post(3), { status: 413, body: "" })
+      assert.strictEqual(handled, 2)
+    }))
+
   it.effect("allows unbounded framed HTTP response buffering", () =>
     Effect.gen(function*() {
       const produced = yield* producedWithoutReadingFramedBody("unbounded")
